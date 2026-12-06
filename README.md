@@ -2,7 +2,7 @@
 
 Backport of **vkQuake** for legacy 64-bit iPhone & iPad devices running **iOS 15** (tested on **iOS 15.8.8**).
 
-Built on [Novum/vkQuake](https://github.com/Novum/vkQuake) (Vulkan engine running natively on Metal via MoltenVK) and forked from [edgytoast/vkQuake-ios](https://github.com/rebelancap/vkQuake-ios)).
+Built on [Novum/vkQuake](https://github.com/Novum/vkQuake) (Vulkan engine running natively on Metal via MoltenVK) and forked from [rebelancap/vkQuake-ios](https://github.com/rebelancap/vkQuake-ios)).
 
 ---
 
