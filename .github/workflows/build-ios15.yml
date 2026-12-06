@@ -1,0 +1,134 @@
+name: Build vkQuake iOS 15
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios15:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Install build tools via Homebrew
+        run: |
+          brew update
+          brew install xcodegen cmake meson ninja pkg-config vulkan-headers glslang spirv-tools sdl2 sdl3 libogg libvorbis flac mpg123 opusfile molten-vk
+
+      - name: Fetch vendored sources (vkQuake, SDL3, codecs, MoltenVK)
+        run: |
+          set -euo pipefail
+
+          # 1. vkQuake at pinned commit
+          if [ ! -d vendor/vkQuake/Quake ]; then
+            rm -rf vendor/vkQuake
+            PIN_COMMIT=$(grep '^commit=' upstream.pin | cut -d= -f2 | tr -d '[:space:]')
+            git clone https://github.com/Novum/vkQuake.git vendor/vkQuake
+            git -C vendor/vkQuake checkout "$PIN_COMMIT"
+          fi
+
+          # 2. SDL3 release-3.4.10
+          if [ ! -d vendor/SDL ]; then
+            git clone --depth 1 --branch release-3.4.10 https://github.com/libsdl-org/SDL.git vendor/SDL
+          fi
+
+          # 3. ogg / vorbis
+          if [ ! -d vendor/ogg ]; then
+            git clone --depth 1 --branch v1.3.5 https://github.com/xiph/ogg.git vendor/ogg
+          fi
+          if [ ! -d vendor/vorbis ]; then
+            git clone --depth 1 --branch v1.3.7 https://github.com/xiph/vorbis.git vendor/vorbis
+          fi
+
+          # 4. MoltenVK static
+          MVK_VER=1.4.1
+          mkdir -p build/mvk-pkg
+          curl -L --fail -o build/mvk.tar \
+            "https://github.com/KhronosGroup/MoltenVK/releases/download/v${MVK_VER}/MoltenVK-all.tar"
+          tar xf build/mvk.tar -C build/mvk-pkg
+          rm -f build/mvk.tar
+          MVK_LIB=$(find build/mvk-pkg -path "*static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a" | head -1)
+          echo "Found iOS MoltenVK: $MVK_LIB"
+          MVK_ROOT_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$MVK_LIB")")")")
+          echo "MVK_SRC=$PWD/$MVK_ROOT_DIR" >> "$GITHUB_ENV"
+
+      - name: Patch scripts & project.yml for iOS 15.0 + unsigned CI build
+        run: |
+          set -euo pipefail
+          sed -i '' 's/"16\.0"/"15.0"/g' ios/project.yml
+          sed -i '' '/DEVELOPMENT_TEAM/d' ios/project.yml
+          sed -i '' 's/16\.0/15.0/g' scripts/build-ios-deps.sh
+          sed -i '' 's/16\.0/15.0/g' scripts/build-ios.sh
+
+          sed -i '' "s|^MVK_SRC=.*|MVK_SRC=\"$MVK_SRC\"|" scripts/build-ios-deps.sh
+          sed -i '' 's/-allowProvisioningUpdates/CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""/g' scripts/build-ios.sh
+
+      - name: Sync overlay & build macOS oracle
+        run: |
+          set -euo pipefail
+          bash scripts/sync-overlay.sh
+
+          MVK_MAC_LIB=$(find -L /opt/homebrew/opt/molten-vk /opt/homebrew/Cellar/molten-vk "$PWD/build/mvk-pkg" -name "libMoltenVK.dylib" 2>/dev/null | grep -v -E "ios|xros|tvos|simulator" | head -1 || true)
+          echo "Detected macOS MoltenVK: $MVK_MAC_LIB"
+          MVK_MAC_DIR=$(dirname "$MVK_MAC_LIB")
+
+          export LIBRARY_PATH="$MVK_MAC_DIR:/opt/homebrew/lib:/usr/local/lib"
+          export CPATH="/opt/homebrew/include:/opt/homebrew/opt/vulkan-headers/include"
+          export LDFLAGS="-L$MVK_MAC_DIR -L/opt/homebrew/lib -L/usr/local/lib"
+          export CPPFLAGS="-I/opt/homebrew/include -I/opt/homebrew/opt/vulkan-headers/include"
+          [ -n "$MVK_MAC_LIB" ] && sudo mkdir -p /usr/local/lib && sudo ln -sf "$MVK_MAC_LIB" /usr/local/lib/libMoltenVK.dylib || true
+
+          if ! meson setup build/oracle build/src-overlay \
+            -Dwerror=false \
+            -Dc_link_args="-L$MVK_MAC_DIR -L/opt/homebrew/lib -L/usr/local/lib"; then
+            echo "=== meson.build around line 336 ==="
+            nl -ba build/src-overlay/meson.build | sed -n '315,355p' || true
+            echo "=== MoltenVK files ==="
+            find -L /opt/homebrew/opt/molten-vk "$PWD/build/mvk-pkg" -iname "*MoltenVK*" 2>/dev/null | head -n 40 || true
+            echo "=== meson-log.txt tail ==="
+            tail -n 60 build/oracle/meson-logs/meson-log.txt || true
+            exit 1
+          fi
+          ninja -C build/oracle || test -f build/oracle/embedded_pak.c
+
+      - name: Build iOS 15 dependencies (MoltenVK, SDL3, ogg/vorbis)
+        run: |
+          set -euo pipefail
+          bash scripts/build-ios-deps.sh
+          echo "=== Checking MoltenVK minimum iOS version ==="
+          vtool -show-build build/ios-deps/moltenvk/lib/libMoltenVK.a | head -n 30 || true
+
+      - name: Build vkQuake iOS 15 app
+        run: |
+          set -euo pipefail
+          bash scripts/build-ios.sh || {
+            echo "=== FULL XCODEBUILD LOG TAIL ==="
+            tail -n 120 build/ios/xcodebuild.log || true
+            exit 1
+          }
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p dist/Payload
+          cp -R build/ios/xcode/Release-iphoneos/vkQuake.app dist/Payload/
+          cd dist
+          zip -r -q vkQuake-iOS15-unsigned.ipa Payload
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkQuake-iOS15-ipa
+          path: dist/vkQuake-iOS15-unsigned.ipa
+
+      - name: Upload build logs (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/ios/xcodebuild.log
+            build/ios-deps/*.log
+            build/oracle/meson-logs/meson-log.txt
