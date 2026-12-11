@@ -255,6 +255,8 @@ typedef enum
 // a degree sign, 0..1 amounts read as a percentage.
 static NSString *vkq_value_text (NSString *key, float v)
 {
+    if ([key isEqualToString:@"touchOpacity"] || [key isEqualToString:@"brightness"] || [key isEqualToString:@"gameVolume"] || [key isEqualToString:@"aimAssistStrength"])
+		return [NSString stringWithFormat:@"%.0f%%", v * 100.0f];
 	if ([key isEqualToString:@"fov"])
 		return [NSString stringWithFormat:@"%.0f°", v];
 	if ([key isEqualToString:@"touchOpacity"] || [key isEqualToString:@"brightness"] || [key isEqualToString:@"gameVolume"])
@@ -686,6 +688,9 @@ int VKQ_iOS_SettingsSheetOpen (void) { return vkq_settings_depth > 0 ? 1 : 0; }
 		mkrow (@"Look Sensitivity (V)", @"sensV", ROW_SLIDER, 0.3, 3.0, 1.0),
 		mkrow (@"Invert Look", @"invert", ROW_SWITCH, 0, 1, 0),
 		mkrow (@"Gyro Aim", @"gyro", ROW_SLIDER, 0.0, 3.0, 0.0),
+		mkrow (@"Invert Gyro (Vertical)", @"gyroInvert", ROW_SWITCH, 0, 1, 0),
+		mkrow (@"Aim Assist", @"aimAssist", ROW_SWITCH, 0, 1, 0),
+		mkrow (@"Aim Assist Strength", @"aimAssistStrength", ROW_SLIDER, 0.1, 1.0, 0.55),
 		// Separate from "Invert Look" on purpose — tilt-to-aim has two equally
 		// common conventions and they are not the same preference as a thumb drag.
 		mkrow (@"Invert Gyro (Vertical)", @"gyroInvert", ROW_SWITCH, 0, 1, 0),
