@@ -47,6 +47,7 @@ shopt -s nullglob
 for s in "$ORACLE"/*.frag.c "$ORACLE"/*.vert.c "$ORACLE"/*.comp.c "$ORACLE"/embedded_pak.c; do
   srcs+=("$s")
 done
+srcs+=("$OVERLAY/Quake/ios_aim_assist.c")
 
 echo "== compiling ${#srcs[@]} sources for iphoneos/arm64"
 mkdir -p "$OBJ"; rm -f "$OBJ"/*.o
