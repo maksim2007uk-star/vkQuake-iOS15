@@ -30,6 +30,7 @@ extern int  VKQ_TouchInGame (void);                      // real game (not demo/
 extern int  VKQ_TouchIsDemo (void);                      // attract/demo playback
 extern int  VKQ_HasActiveController (void);              // engine has an open gamepad
 extern void VKQ_iOS_EngineFrame (void);                  // engine frame (driven by our CADisplayLink)
+extern float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int fire_active, int move_active, float dt);
 extern void VKQ_iOS_CheatsTick (void);                   // R6: re-assert God Mode on a new level
 extern void VKQ_iOS_ConsoleBridgeStart (void);           // TCP remote console (opt-in via env)
 extern void VKQ_iOS_ConsoleBridgeDrain (void);           // per-frame: feed commands / stream output
@@ -471,6 +472,9 @@ const char *VKQ_iOS_AppVersion (void)
 	return buf;
 }
 
+static float  g_aim_sticky_scale = 1.0f;
+static double g_last_look_time = 0.0;
+
 @interface VKQTouchView : UIView
 - (void)applyAppearance:(CGFloat)scale opacity:(CGFloat)op;
 - (void)reloadButtonPositions;
@@ -486,6 +490,9 @@ const char *VKQ_iOS_AppVersion (void)
 - (BOOL)editDragBegin:(CGPoint)p;
 - (void)editDragMove:(CGPoint)p;
 - (void)editDragEnd;
+- (BOOL)isMoveActive;
+- (BOOL)isLookActive;
+- (BOOL)isFireActive;
 @end
 
 @implementation VKQTouchView {
@@ -509,6 +516,17 @@ const char *VKQ_iOS_AppVersion (void)
 	UISlider  *_editSlider;
 	UILabel	  *_editPct;
 }
+
+- (BOOL)isMoveActive { return moveTouch != nil; }
+- (BOOL)isLookActive { return lookTouch != nil; }
+- (BOOL)isFireActive
+{
+	for (VKQButton *b in buttons)
+		if (b.touch && [b.ident isEqualToString:@"fire"])
+			return YES;
+	return NO;
+}
+
 
 - (instancetype)initWithFrame:(CGRect)frame
 {
@@ -976,7 +994,9 @@ const char *VKQ_iOS_AppVersion (void)
 			float sv = vkq_setting_f ("sensV", 1.0f);
 			float inv = vkq_setting_f ("invert", 0.0f) > 0.5f ? -1.0f : 1.0f;
 			// drag right -> turn right; finger up -> look up (unless inverted)
-			VKQ_TouchLook (dx * LOOK_DEG_PER_PT * sh, inv * dy * LOOK_DEG_PER_PT * sv);
+			g_last_look_time = CACurrentMediaTime ();
+			VKQ_TouchLook (dx * LOOK_DEG_PER_PT * sh * g_aim_sticky_scale,
+						   inv * dy * LOOK_DEG_PER_PT * sv * g_aim_sticky_scale);
 		}
 	}
 }
@@ -1383,6 +1403,35 @@ void VKQ_iOS_UIAction (const char *act, const char *arg)
 @end
 @implementation VKQFrameDriver
 - (void)tick:(CADisplayLink *)l
+{
+	static int	  firstframes = 0;
+	static double lastTick = 0;
+	double		  now = CACurrentMediaTime ();
+	float		  dt = lastTick > 0 ? (float)(now - lastTick) : 0.016f;
+	lastTick = now;
+
+	VKQ_iOS_ConsoleBridgeDrain ();
+
+	BOOL aimOn = vkq_setting_f ("aimAssist", 0.0f) > 0.5f && !vkq_mouse_present ();
+	if (aimOn && g_touch && !g_touch.hidden && ![g_touch isEditingLayout] &&
+		VKQ_TouchInGame () && VKQ_TouchKeyDest () == 0)
+	{
+		float strength = vkq_setting_f ("aimAssistStrength", 0.55f);
+		BOOL  lookActive = [g_touch isLookActive] || (now - g_last_look_time < 0.25);
+		BOOL  fireActive = [g_touch isFireActive];
+		BOOL  moveActive = [g_touch isMoveActive];
+		g_aim_sticky_scale = VKQ_iOS_AimAssistTick (1, strength, lookActive ? 1 : 0, fireActive ? 1 : 0, moveActive ? 1 : 0, dt);
+	}
+	else
+	{
+		g_aim_sticky_scale = 1.0f;
+	}
+
+	VKQ_iOS_EngineFrame ();
+	VKQ_iOS_CheatsTick (); // R6 C6: God Mode survives a changelevel (once per level)
+	if (firstframes < 3 && ++firstframes == 2)
+		VKQ_iOS_OnboardingDismiss (); // reveal the game once it has actually drawn
+}
 {
 	static int firstframes = 0;
 	VKQ_iOS_ConsoleBridgeDrain ();
@@ -2305,7 +2354,9 @@ void VKQ_iOS_FramePoll (void)
 				// to how you want a thumb drag to behave.
 				if (vkq_setting_f ("gyroInvert", 0.0f) > 0.5f)
 					pitch_up = -pitch_up;
-				VKQ_TouchLook (-yaw_left * k, -pitch_up * k);
+				if (fabsf (yaw_left) > 0.02f || fabsf (pitch_up) > 0.02f)
+					g_last_look_time = CACurrentMediaTime ();
+				VKQ_TouchLook (-yaw_left * k * g_aim_sticky_scale, -pitch_up * k * g_aim_sticky_scale);
 			}
 		}
 	}
