@@ -1432,14 +1432,6 @@ void VKQ_iOS_UIAction (const char *act, const char *arg)
 	if (firstframes < 3 && ++firstframes == 2)
 		VKQ_iOS_OnboardingDismiss (); // reveal the game once it has actually drawn
 }
-{
-	static int firstframes = 0;
-	VKQ_iOS_ConsoleBridgeDrain ();
-	VKQ_iOS_EngineFrame ();
-	VKQ_iOS_CheatsTick (); // R6 C6: God Mode survives a changelevel (once per level)
-	if (firstframes < 3 && ++firstframes == 2)
-		VKQ_iOS_OnboardingDismiss (); // reveal the game once it has actually drawn
-}
 @end
 static VKQFrameDriver *g_driver;
 static CADisplayLink  *g_link;
