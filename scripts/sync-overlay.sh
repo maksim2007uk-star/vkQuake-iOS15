@@ -37,4 +37,6 @@ else
 	echo "sync-overlay: applied ${#patches[@]} patch(es)"
 fi
 
+cp "$ROOT/ios/ios_aim_assist.c" "$OVERLAY/Quake/ios_aim_assist.c"
+
 echo "sync-overlay: OK -> $OVERLAY"
