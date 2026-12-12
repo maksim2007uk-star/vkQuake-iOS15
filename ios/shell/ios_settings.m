@@ -691,6 +691,7 @@ int VKQ_iOS_SettingsSheetOpen (void) { return vkq_settings_depth > 0 ? 1 : 0; }
 		mkrow (@"Invert Gyro (Vertical)", @"gyroInvert", ROW_SWITCH, 0, 1, 0),
 		mkrow (@"Aim Assist", @"aimAssist", ROW_SWITCH, 0, 1, 0),
 		mkrow (@"Aim Assist Strength", @"aimAssistStrength", ROW_SLIDER, 0.1, 1.0, 0.55),
+		mkrow (@"Auto-Fire on Target", @"autoFire", ROW_SWITCH, 0, 1, 0),
 		// Separate from "Invert Look" on purpose — tilt-to-aim has two equally
 		// common conventions and they are not the same preference as a thumb drag.
 		mkrow (@"Invert Gyro (Vertical)", @"gyroInvert", ROW_SWITCH, 0, 1, 0),
