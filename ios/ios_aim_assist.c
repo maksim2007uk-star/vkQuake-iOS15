@@ -19,17 +19,23 @@ float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int f
 		return 1.0f;
 	if (cl.paused || cl.intermission || cl.stats[STAT_HEALTH] <= 0)
 		return 1.0f;
-	if (!sv.active || cl.viewentity <= 0 || cl.viewentity >= sv.num_edicts)
-		return 1.0f;
-
-	edict_t *player_ed = EDICT_NUM (cl.viewentity);
-	if (!player_ed || player_ed->free)
+	if (!sv.active || !sv.qcvm.edicts || cl.viewentity <= 0 || cl.viewentity >= sv.qcvm.num_edicts)
 		return 1.0f;
 
 	if (strength < 0.05f)
 		strength = 0.05f;
 	if (strength > 1.0f)
 		strength = 1.0f;
+
+	qcvm_t *prev_qcvm = qcvm;
+	PR_SwitchQCVM (&sv.qcvm);
+
+	edict_t *player_ed = EDICT_NUM (cl.viewentity);
+	if (!player_ed || player_ed->free)
+	{
+		PR_SwitchQCVM (prev_qcvm);
+		return 1.0f;
+	}
 
 	vec3_t eye_pos;
 	VectorAdd (player_ed->v.origin, player_ed->v.view_ofs, eye_pos);
@@ -45,7 +51,7 @@ float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int f
 	float	 best_ang = 999.0f;
 	qboolean found = false;
 
-	for (int i = 1; i < sv.num_edicts; i++)
+	for (int i = 1; i < sv.qcvm.num_edicts; i++)
 	{
 		edict_t *ed = EDICT_NUM (i);
 		if (!ed || ed->free || ed == player_ed)
@@ -93,6 +99,8 @@ float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int f
 			found = true;
 		}
 	}
+
+	PR_SwitchQCVM (prev_qcvm);
 
 	if (!found)
 		return 1.0f;
