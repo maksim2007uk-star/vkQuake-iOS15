@@ -30,7 +30,9 @@ extern int  VKQ_TouchInGame (void);                      // real game (not demo/
 extern int  VKQ_TouchIsDemo (void);                      // attract/demo playback
 extern int  VKQ_HasActiveController (void);              // engine has an open gamepad
 extern void VKQ_iOS_EngineFrame (void);                  // engine frame (driven by our CADisplayLink)
-extern float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int fire_active, int move_active, float dt);
+extern float VKQ_iOS_AimAssistTick (int aim_assist_on, float strength, int auto_fire_on,
+									int look_active, int fire_active, int move_active,
+									float dt, int *out_autofire);
 extern void VKQ_iOS_CheatsTick (void);                   // R6: re-assert God Mode on a new level
 extern void VKQ_iOS_ConsoleBridgeStart (void);           // TCP remote console (opt-in via env)
 extern void VKQ_iOS_ConsoleBridgeDrain (void);           // per-frame: feed commands / stream output
@@ -474,6 +476,9 @@ const char *VKQ_iOS_AppVersion (void)
 
 static float  g_aim_sticky_scale = 1.0f;
 static double g_last_look_time = 0.0;
+static BOOL	  g_autofire_holding = NO;
+static double g_autofire_hold_until = 0.0;
+
 
 @interface VKQTouchView : UIView
 - (void)applyAppearance:(CGFloat)scale opacity:(CGFloat)op;
@@ -881,6 +886,12 @@ static double g_last_look_time = 0.0;
 	lookTouch = nil;
 	stickBase.hidden = stickNub.hidden = YES;
 	VKQ_TouchMove (0, 0);
+	if (g_autofire_holding)
+	{
+		g_autofire_holding = NO;
+		g_autofire_hold_until = 0.0;
+		VKQ_TouchCommand ("-attack\n");
+	}
 	for (VKQButton *b in buttons)
 		if (b.touch)
 		{
@@ -1413,18 +1424,62 @@ void VKQ_iOS_UIAction (const char *act, const char *arg)
 	VKQ_iOS_ConsoleBridgeDrain ();
 
 	BOOL aimOn = vkq_setting_f ("aimAssist", 0.0f) > 0.5f && !vkq_mouse_present ();
-	if (aimOn && g_touch && !g_touch.hidden && ![g_touch isEditingLayout] &&
-		VKQ_TouchInGame () && VKQ_TouchKeyDest () == 0)
+	BOOL autoFireOn = vkq_setting_f ("autoFire", 0.0f) > 0.5f && !vkq_mouse_present ();
+	BOOL canAssist = (aimOn || autoFireOn) && g_touch && !g_touch.hidden &&
+					 ![g_touch isEditingLayout] && VKQ_TouchInGame () && VKQ_TouchKeyDest () == 0;
+
+	if (canAssist)
 	{
 		float strength = vkq_setting_f ("aimAssistStrength", 0.55f);
 		BOOL  lookActive = [g_touch isLookActive] || (now - g_last_look_time < 0.25);
 		BOOL  fireActive = [g_touch isFireActive];
 		BOOL  moveActive = [g_touch isMoveActive];
-		g_aim_sticky_scale = VKQ_iOS_AimAssistTick (1, strength, lookActive ? 1 : 0, fireActive ? 1 : 0, moveActive ? 1 : 0, dt);
+		int	  autoHit = 0;
+
+		g_aim_sticky_scale = VKQ_iOS_AimAssistTick (aimOn ? 1 : 0, strength, autoFireOn ? 1 : 0,
+													lookActive ? 1 : 0, fireActive ? 1 : 0, moveActive ? 1 : 0,
+													dt, &autoHit);
+
+		if (autoFireOn)
+		{
+			if (fireActive)
+			{
+				g_autofire_holding = NO;
+				g_autofire_hold_until = 0.0;
+			}
+			else if (autoHit)
+			{
+				g_autofire_hold_until = now + 0.09;
+				if (!g_autofire_holding)
+				{
+					g_autofire_holding = YES;
+					VKQ_TouchCommand ("+attack\n");
+				}
+			}
+			else if (g_autofire_holding && now >= g_autofire_hold_until)
+			{
+				g_autofire_holding = NO;
+				VKQ_TouchCommand ("-attack\n");
+			}
+		}
+		else if (g_autofire_holding)
+		{
+			g_autofire_holding = NO;
+			g_autofire_hold_until = 0.0;
+			if (!fireActive)
+				VKQ_TouchCommand ("-attack\n");
+		}
 	}
 	else
 	{
 		g_aim_sticky_scale = 1.0f;
+		if (g_autofire_holding)
+		{
+			g_autofire_holding = NO;
+			g_autofire_hold_until = 0.0;
+			if (![g_touch isFireActive])
+				VKQ_TouchCommand ("-attack\n");
+		}
 	}
 
 	VKQ_iOS_EngineFrame ();
