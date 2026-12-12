@@ -11,15 +11,34 @@ static float vkq_wrap_angle_delta (float target, float current)
 	return d;
 }
 
-float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int fire_active, int move_active, float dt)
+static qboolean vkq_is_live_monster (edict_t *ed, edict_t *player_ed)
 {
-	if (!enabled)
+	if (!ed || ed->free || ed == player_ed)
+		return false;
+	if (!((int)ed->v.flags & FL_MONSTER))
+		return false;
+	if (ed->v.health <= 0.0f || ed->v.deadflag != DEAD_NO)
+		return false;
+	if (ed->v.solid == SOLID_NOT || ed->v.takedamage == DAMAGE_NO)
+		return false;
+	return true;
+}
+
+float VKQ_iOS_AimAssistTick (int aim_assist_on, float strength, int auto_fire_on,
+							 int look_active, int fire_active, int move_active,
+							 float dt, int *out_autofire)
+{
+	if (out_autofire)
+		*out_autofire = 0;
+
+	if (!aim_assist_on && !auto_fire_on)
 		return 1.0f;
 	if (cls.state != ca_connected || cls.signon != SIGNONS || key_dest != key_game)
 		return 1.0f;
 	if (cl.paused || cl.intermission || cl.stats[STAT_HEALTH] <= 0)
 		return 1.0f;
-	if (!sv.active || !sv.qcvm.edicts || cl.viewentity <= 0 || cl.viewentity >= sv.qcvm.num_edicts)
+	// Auto-disable in multiplayer (remote servers or local >1 player host)
+	if (!sv.active || cl.maxclients > 1 || !sv.qcvm.edicts || cl.viewentity <= 0 || cl.viewentity >= sv.qcvm.num_edicts)
 		return 1.0f;
 
 	if (strength < 0.05f)
@@ -43,7 +62,26 @@ float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int f
 	float cur_yaw = cl.viewangles[YAW];
 	float cur_pitch = cl.viewangles[PITCH];
 
-	float	 max_fov = 8.0f + 6.0f * strength; // ~8.6 .. 14.0 deg
+	// 1. Direct crosshair ray check for Auto-Fire
+	int auto_hit = 0;
+	if (auto_fire_on)
+	{
+		float  yaw_rad = cur_yaw * (3.14159265f / 180.0f);
+		float  pitch_rad = cur_pitch * (3.14159265f / 180.0f);
+		float  cp = cosf (pitch_rad);
+		vec3_t fwd = { cp * cosf (yaw_rad), cp * sinf (yaw_rad), -sinf (pitch_rad) };
+		vec3_t end_pos = {
+			eye_pos[0] + 2048.0f * fwd[0],
+			eye_pos[1] + 2048.0f * fwd[1],
+			eye_pos[2] + 2048.0f * fwd[2]
+		};
+		trace_t ray = SV_Move (eye_pos, vec3_origin, vec3_origin, end_pos, MOVE_NORMAL, player_ed);
+		if (ray.fraction < 1.0f && vkq_is_live_monster (ray.ent, player_ed))
+			auto_hit = 1;
+	}
+
+	// 2. Cone scan for Aim Assist (and tight 2.2 deg fallback for Auto-Fire)
+	float	 max_fov = aim_assist_on ? (8.0f + 6.0f * strength) : 2.5f;
 	float	 max_dist = 1600.0f;
 	float	 best_score = 1e9f;
 	float	 best_dyaw = 0.0f;
@@ -51,58 +89,60 @@ float VKQ_iOS_AimAssistTick (int enabled, float strength, int look_active, int f
 	float	 best_ang = 999.0f;
 	qboolean found = false;
 
-	for (int i = 1; i < sv.qcvm.num_edicts; i++)
+	if (aim_assist_on || (auto_fire_on && !auto_hit))
 	{
-		edict_t *ed = EDICT_NUM (i);
-		if (!ed || ed->free || ed == player_ed)
-			continue;
-		if (!((int)ed->v.flags & FL_MONSTER))
-			continue;
-		if (ed->v.health <= 0.0f || ed->v.deadflag != DEAD_NO)
-			continue;
-		if (ed->v.solid == SOLID_NOT || ed->v.takedamage == DAMAGE_NO)
-			continue;
-
-		vec3_t target_pos, delta;
-		target_pos[0] = ed->v.origin[0] + 0.5f * (ed->v.mins[0] + ed->v.maxs[0]);
-		target_pos[1] = ed->v.origin[1] + 0.5f * (ed->v.mins[1] + ed->v.maxs[1]);
-		target_pos[2] = ed->v.origin[2] + ed->v.mins[2] + 0.65f * (ed->v.maxs[2] - ed->v.mins[2]);
-
-		VectorSubtract (target_pos, eye_pos, delta);
-		float horiz = sqrtf (delta[0] * delta[0] + delta[1] * delta[1]);
-		float dist = sqrtf (horiz * horiz + delta[2] * delta[2]);
-		if (dist < 1.0f || dist > max_dist)
-			continue;
-
-		float target_yaw = atan2f (delta[1], delta[0]) * (180.0f / 3.14159265f);
-		float target_pitch = -atan2f (delta[2], horiz) * (180.0f / 3.14159265f);
-
-		float dyaw = vkq_wrap_angle_delta (target_yaw, cur_yaw);
-		float dpitch = target_pitch - cur_pitch;
-		float ang_dist = sqrtf (dyaw * dyaw + dpitch * dpitch);
-
-		if (ang_dist > max_fov)
-			continue;
-
-		// Line of sight check: never pull through walls or closed doors
-		trace_t tr = SV_Move (eye_pos, vec3_origin, vec3_origin, target_pos, MOVE_NORMAL, player_ed);
-		if (tr.fraction < 1.0f && tr.ent != ed)
-			continue;
-
-		float score = ang_dist + (dist / 1600.0f) * 1.5f;
-		if (score < best_score)
+		for (int i = 1; i < sv.qcvm.num_edicts; i++)
 		{
-			best_score = score;
-			best_dyaw = dyaw;
-			best_dpitch = dpitch;
-			best_ang = ang_dist;
-			found = true;
+			edict_t *ed = EDICT_NUM (i);
+			if (!vkq_is_live_monster (ed, player_ed))
+				continue;
+
+			vec3_t target_pos, delta;
+			target_pos[0] = ed->v.origin[0] + 0.5f * (ed->v.mins[0] + ed->v.maxs[0]);
+			target_pos[1] = ed->v.origin[1] + 0.5f * (ed->v.mins[1] + ed->v.maxs[1]);
+			target_pos[2] = ed->v.origin[2] + ed->v.mins[2] + 0.65f * (ed->v.maxs[2] - ed->v.mins[2]);
+
+			VectorSubtract (target_pos, eye_pos, delta);
+			float horiz = sqrtf (delta[0] * delta[0] + delta[1] * delta[1]);
+			float dist = sqrtf (horiz * horiz + delta[2] * delta[2]);
+			if (dist < 1.0f || dist > max_dist)
+				continue;
+
+			float target_yaw = atan2f (delta[1], delta[0]) * (180.0f / 3.14159265f);
+			float target_pitch = -atan2f (delta[2], horiz) * (180.0f / 3.14159265f);
+
+			float dyaw = vkq_wrap_angle_delta (target_yaw, cur_yaw);
+			float dpitch = target_pitch - cur_pitch;
+			float ang_dist = sqrtf (dyaw * dyaw + dpitch * dpitch);
+
+			if (ang_dist > max_fov)
+				continue;
+
+			trace_t tr = SV_Move (eye_pos, vec3_origin, vec3_origin, target_pos, MOVE_NORMAL, player_ed);
+			if (tr.fraction < 1.0f && tr.ent != ed)
+				continue;
+
+			float score = ang_dist + (dist / 1600.0f) * 1.5f;
+			if (score < best_score)
+			{
+				best_score = score;
+				best_dyaw = dyaw;
+				best_dpitch = dpitch;
+				best_ang = ang_dist;
+				found = true;
+			}
 		}
 	}
 
 	PR_SwitchQCVM (prev_qcvm);
 
-	if (!found)
+	if (auto_fire_on && found && best_ang <= 2.2f)
+		auto_hit = 1;
+
+	if (out_autofire)
+		*out_autofire = auto_hit;
+
+	if (!aim_assist_on || !found)
 		return 1.0f;
 
 	float sticky_scale = 1.0f;
